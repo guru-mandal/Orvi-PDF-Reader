@@ -49,6 +49,32 @@ class LibraryRepository(private val context: Context) {
         prefs.edit { putString(KEY_SETTINGS, json.encodeToString(updated)) }
     }
 
+    private fun updateDocument(uri: String, transform: (PdfDocumentRecord) -> PdfDocumentRecord) {
+        val current = _documents.value.toMutableList()
+        val idx = current.indexOfFirst { it.uri == uri }
+        if (idx >= 0) {
+            current[idx] = transform(current[idx])
+            saveDocuments(current)
+        }
+    }
+
+    fun computeStats(): ReadingStats {
+        val docs = _documents.value
+        val finished = docs.count { it.pageCount > 0 && it.lastPageIndex >= it.pageCount - 1 }
+        val pagesRead = docs.sumOf { doc ->
+            if (doc.pageCount > 0) (doc.lastPageIndex + 1).coerceAtMost(doc.pageCount) else 0
+        }
+        return ReadingStats(
+            totalDocuments = docs.size,
+            finishedDocuments = finished,
+            favoritesCount = docs.count { it.isFavorite },
+            totalPagesRead = pagesRead,
+            totalReadingSeconds = docs.sumOf { it.totalReadingSeconds },
+            totalBookmarks = docs.sumOf { it.bookmarks.size },
+            totalAnnotations = docs.sumOf { it.strokes.size + it.stickyNotes.size }
+        )
+    }
+
     fun queryFileMetadata(uri: Uri): Pair<String, Long> {
         var displayName = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "Document.pdf" }
             ?: "Document.pdf"
@@ -108,42 +134,59 @@ class LibraryRepository(private val context: Context) {
     }
 
     fun updateProgress(uri: String, pageIndex: Int, pageCount: Int) {
-        val current = _documents.value.toMutableList()
-        val idx = current.indexOfFirst { it.uri == uri }
-        if (idx >= 0) {
-            val existing = current[idx]
-            current[idx] = existing.copy(
+        updateDocument(uri) { existing ->
+            existing.copy(
                 lastPageIndex = pageIndex.coerceIn(0, (pageCount - 1).coerceAtLeast(0)),
                 pageCount = pageCount,
                 lastOpenedAt = System.currentTimeMillis()
             )
-            saveDocuments(current)
         }
+    }
+
+    fun addReadingSeconds(uri: String, deltaSeconds: Long) {
+        if (deltaSeconds <= 0L) return
+        updateDocument(uri) { it.copy(totalReadingSeconds = it.totalReadingSeconds + deltaSeconds) }
     }
 
     fun updateDocumentColorMode(uri: String, colorMode: ColorMode) {
-        val current = _documents.value.toMutableList()
-        val idx = current.indexOfFirst { it.uri == uri }
-        if (idx >= 0) {
-            current[idx] = current[idx].copy(colorMode = colorMode)
-            saveDocuments(current)
-        }
+        updateDocument(uri) { it.copy(colorMode = colorMode) }
     }
 
     fun updateDocumentReadingMode(uri: String, readingMode: ReadingMode) {
-        val current = _documents.value.toMutableList()
-        val idx = current.indexOfFirst { it.uri == uri }
-        if (idx >= 0) {
-            current[idx] = current[idx].copy(readingMode = readingMode)
-            saveDocuments(current)
+        updateDocument(uri) { it.copy(readingMode = readingMode) }
+    }
+
+    fun updateDocumentMarginCrop(uri: String, enabled: Boolean) {
+        updateDocument(uri) { it.copy(marginCrop = enabled) }
+    }
+
+    fun toggleFavorite(uri: String) {
+        updateDocument(uri) { it.copy(isFavorite = !it.isFavorite) }
+    }
+
+    fun assignCollection(uri: String, collection: String?) {
+        updateDocument(uri) { it.copy(collection = collection) }
+    }
+
+    fun addCollection(name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        updateSettings { s ->
+            if (s.collections.any { it.equals(trimmed, ignoreCase = true) }) s
+            else s.copy(collections = s.collections + trimmed)
         }
     }
 
+    fun removeCollection(name: String) {
+        updateSettings { s -> s.copy(collections = s.collections.filterNot { it == name }) }
+        val updated = _documents.value.map { doc ->
+            if (doc.collection == name) doc.copy(collection = null) else doc
+        }
+        saveDocuments(updated)
+    }
+
     fun toggleBookmark(uri: String, pageIndex: Int, label: String = "") {
-        val current = _documents.value.toMutableList()
-        val idx = current.indexOfFirst { it.uri == uri }
-        if (idx >= 0) {
-            val existing = current[idx]
+        updateDocument(uri) { existing ->
             val hasBookmark = existing.bookmarks.any { it.pageIndex == pageIndex }
             val updatedBookmarks = if (hasBookmark) {
                 existing.bookmarks.filterNot { it.pageIndex == pageIndex }
@@ -153,20 +196,58 @@ class LibraryRepository(private val context: Context) {
                     label = label.ifBlank { "Page ${pageIndex + 1}" }
                 )).sortedBy { it.pageIndex }
             }
-            current[idx] = existing.copy(bookmarks = updatedBookmarks)
-            saveDocuments(current)
+            existing.copy(bookmarks = updatedBookmarks)
+        }
+    }
+
+    fun addOrUpdateBookmark(uri: String, pageIndex: Int, label: String) {
+        updateDocument(uri) { existing ->
+            val without = existing.bookmarks.filterNot { it.pageIndex == pageIndex }
+            val entry = PdfBookmark(
+                pageIndex = pageIndex,
+                label = label.ifBlank { "Page ${pageIndex + 1}" }
+            )
+            existing.copy(bookmarks = (without + entry).sortedBy { it.pageIndex })
         }
     }
 
     fun removeBookmark(uri: String, pageIndex: Int) {
-        val current = _documents.value.toMutableList()
-        val idx = current.indexOfFirst { it.uri == uri }
-        if (idx >= 0) {
-            val existing = current[idx]
-            current[idx] = existing.copy(
-                bookmarks = existing.bookmarks.filterNot { it.pageIndex == pageIndex }
-            )
-            saveDocuments(current)
+        updateDocument(uri) { existing ->
+            existing.copy(bookmarks = existing.bookmarks.filterNot { it.pageIndex == pageIndex })
+        }
+    }
+
+    fun addStroke(uri: String, stroke: AnnotationStroke) {
+        updateDocument(uri) { existing ->
+            existing.copy(strokes = existing.strokes + stroke)
+        }
+    }
+
+    fun removeLastStrokeOnPage(uri: String, pageIndex: Int): AnnotationStroke? {
+        val doc = getDocument(uri) ?: return null
+        val target = doc.strokes.lastOrNull { it.pageIndex == pageIndex } ?: return null
+        updateDocument(uri) { existing ->
+            existing.copy(strokes = existing.strokes.filterNot { it.id == target.id })
+        }
+        return target
+    }
+
+    fun clearStrokesOnPage(uri: String, pageIndex: Int) {
+        updateDocument(uri) { existing ->
+            existing.copy(strokes = existing.strokes.filterNot { it.pageIndex == pageIndex })
+        }
+    }
+
+    fun addOrUpdateStickyNote(uri: String, note: StickyNote) {
+        updateDocument(uri) { existing ->
+            val others = existing.stickyNotes.filterNot { it.id == note.id }
+            existing.copy(stickyNotes = others + note)
+        }
+    }
+
+    fun removeStickyNote(uri: String, noteId: String) {
+        updateDocument(uri) { existing ->
+            existing.copy(stickyNotes = existing.stickyNotes.filterNot { it.id == noteId })
         }
     }
 
@@ -183,9 +264,12 @@ class LibraryRepository(private val context: Context) {
 
     fun clearThumbnailCache() {
         thumbnailDir().listFiles()?.forEach { it.delete() }
+        unlockedTempDir().listFiles()?.forEach { it.delete() }
     }
 
     fun thumbnailDir(): File = File(context.cacheDir, "thumbnails").apply { mkdirs() }
+
+    fun unlockedTempDir(): File = File(context.cacheDir, "unlocked").apply { mkdirs() }
 
     fun thumbnailFileFor(uri: String): File {
         val digest = MessageDigest.getInstance("SHA-256").digest(uri.toByteArray())

@@ -39,6 +39,18 @@ fun formatRelativeTime(timestampMs: Long): String {
     }
 }
 
+fun formatDuration(seconds: Long): String {
+    if (seconds < 60L) return "${seconds}s"
+    val mins = seconds / 60L
+    val hours = mins / 60L
+    val remMins = mins % 60L
+    return when {
+        hours <= 0L -> "${mins}m"
+        remMins == 0L -> "${hours}h"
+        else -> "${hours}h ${remMins}m"
+    }
+}
+
 fun colorFilterForMode(mode: ColorMode): ColorFilter? = when (mode) {
     ColorMode.NORMAL -> null
     ColorMode.NIGHT -> ColorFilter.colorMatrix(

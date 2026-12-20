@@ -4,6 +4,7 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -12,10 +13,27 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.LibraryBooks
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.LibraryBooks
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import app.orvi.pdfreader.data.LibraryRepository
 import app.orvi.pdfreader.data.OrientationMode
@@ -23,24 +41,35 @@ import app.orvi.pdfreader.data.SortOrder
 import app.orvi.pdfreader.ui.screens.LibraryScreen
 import app.orvi.pdfreader.ui.screens.ReaderScreen
 import app.orvi.pdfreader.ui.screens.SettingsScreen
+import app.orvi.pdfreader.ui.screens.ToolsScreen
 import app.orvi.pdfreader.ui.theme.OrviPdfTheme
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+
+private enum class HomeTab(val label: String) {
+    LIBRARY("Library"),
+    FAVORITES("Favorites"),
+    TOOLS("Tools"),
+    SETTINGS("Settings")
+}
 
 private sealed class Screen {
-    data object Library : Screen()
+    data object Home : Screen()
     data class Reader(val uri: Uri) : Screen()
-    data object Settings : Screen()
 }
 
 class MainActivity : ComponentActivity() {
 
     private lateinit var repository: LibraryRepository
-    private var currentScreen by mutableStateOf<Screen>(Screen.Library)
+    private var currentScreen by mutableStateOf<Screen>(Screen.Home)
+    private var activeTab by mutableStateOf(HomeTab.LIBRARY)
     private var orientationMode by mutableStateOf(OrientationMode.AUTO)
     private var activeKeepScreenOn by mutableStateOf(true)
+    private var volumeTurnSignal by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        PDFBoxResourceLoader.init(applicationContext)
 
         repository = LibraryRepository(applicationContext)
         activeKeepScreenOn = repository.settings.value.keepScreenOn
@@ -50,6 +79,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val documents by repository.documents.collectAsState()
             val settings by repository.settings.collectAsState()
+            val stats = remember(documents) { repository.computeStats() }
 
             LaunchedEffect(currentScreen, activeKeepScreenOn) {
                 if (currentScreen is Screen.Reader && activeKeepScreenOn) {
@@ -81,47 +111,118 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val openReader: (Uri) -> Unit = { uri ->
+                tryPersistReadPermission(uri)
+                repository.recordOpened(uri)
+                currentScreen = Screen.Reader(uri)
+            }
+
             OrviPdfTheme(
                 themeMode = settings.themeMode,
                 dynamicColors = settings.dynamicColors
             ) {
-                BackHandler(enabled = currentScreen !is Screen.Library) {
-                    currentScreen = Screen.Library
+                BackHandler(enabled = currentScreen is Screen.Reader || activeTab != HomeTab.LIBRARY) {
+                    if (currentScreen is Screen.Reader) {
+                        currentScreen = Screen.Home
+                    } else {
+                        activeTab = HomeTab.LIBRARY
+                    }
                 }
 
                 when (val screen = currentScreen) {
-                    is Screen.Library -> {
-                        LibraryScreen(
-                            documents = documents,
-                            sortOrder = settings.sortOrder,
-                            repository = repository,
-                            onOpenPicker = {
-                                openPdfLauncher.launch(arrayOf("application/pdf"))
-                            },
-                            onOpenDocument = { record ->
-                                currentScreen = Screen.Reader(Uri.parse(record.uri))
-                            },
-                            onToggleSortOrder = {
-                                repository.updateSettings {
-                                    it.copy(
-                                        sortOrder = if (it.sortOrder == SortOrder.RECENT) {
-                                            SortOrder.NAME
-                                        } else {
-                                            SortOrder.RECENT
+                    is Screen.Home -> {
+                        Scaffold(
+                            bottomBar = {
+                                NavigationBar {
+                                    HomeTab.entries.forEach { tab ->
+                                        val selected = activeTab == tab
+                                        val icon = when (tab) {
+                                            HomeTab.LIBRARY -> if (selected) Icons.Rounded.LibraryBooks else Icons.Outlined.LibraryBooks
+                                            HomeTab.FAVORITES -> if (selected) Icons.Rounded.Star else Icons.Outlined.StarOutline
+                                            HomeTab.TOOLS -> if (selected) Icons.Rounded.Build else Icons.Outlined.Build
+                                            HomeTab.SETTINGS -> if (selected) Icons.Rounded.Settings else Icons.Outlined.Settings
                                         }
+                                        NavigationBarItem(
+                                            selected = selected,
+                                            onClick = { activeTab = tab },
+                                            icon = { Icon(icon, contentDescription = tab.label) },
+                                            label = { Text(tab.label) }
+                                        )
+                                    }
+                                }
+                            }
+                        ) { navPadding ->
+                            Crossfade(targetState = activeTab, label = "home_tab") { tab ->
+                                when (tab) {
+                                    HomeTab.LIBRARY -> LibraryScreen(
+                                        title = "Orvi PDF Reader",
+                                        favoritesOnly = false,
+                                        documents = documents,
+                                        collections = settings.collections,
+                                        sortOrder = settings.sortOrder,
+                                        stats = stats,
+                                        repository = repository,
+                                        contentPadding = navPadding,
+                                        onOpenPicker = { openPdfLauncher.launch(arrayOf("application/pdf")) },
+                                        onOpenDocument = { record -> currentScreen = Screen.Reader(Uri.parse(record.uri)) },
+                                        onCycleSortOrder = {
+                                            val next = when (settings.sortOrder) {
+                                                SortOrder.RECENT -> SortOrder.NAME
+                                                SortOrder.NAME -> SortOrder.PROGRESS
+                                                SortOrder.PROGRESS -> SortOrder.RECENT
+                                            }
+                                            repository.updateSettings { it.copy(sortOrder = next) }
+                                        },
+                                        onShareDocument = { record ->
+                                            sharePdf(Uri.parse(record.uri), record.displayName)
+                                        },
+                                        onRemoveDocument = { record -> repository.removeDocument(record.uri) }
+                                    )
+
+                                    HomeTab.FAVORITES -> LibraryScreen(
+                                        title = "Favorites",
+                                        favoritesOnly = true,
+                                        documents = documents,
+                                        collections = settings.collections,
+                                        sortOrder = settings.sortOrder,
+                                        stats = stats,
+                                        repository = repository,
+                                        contentPadding = navPadding,
+                                        onOpenPicker = { openPdfLauncher.launch(arrayOf("application/pdf")) },
+                                        onOpenDocument = { record -> currentScreen = Screen.Reader(Uri.parse(record.uri)) },
+                                        onCycleSortOrder = {
+                                            val next = when (settings.sortOrder) {
+                                                SortOrder.RECENT -> SortOrder.NAME
+                                                SortOrder.NAME -> SortOrder.PROGRESS
+                                                SortOrder.PROGRESS -> SortOrder.RECENT
+                                            }
+                                            repository.updateSettings { it.copy(sortOrder = next) }
+                                        },
+                                        onShareDocument = { record ->
+                                            sharePdf(Uri.parse(record.uri), record.displayName)
+                                        },
+                                        onRemoveDocument = { record -> repository.removeDocument(record.uri) }
+                                    )
+
+                                    HomeTab.TOOLS -> ToolsScreen(
+                                        contentPadding = navPadding,
+                                        onOpenPdfUri = openReader
+                                    )
+
+                                    HomeTab.SETTINGS -> SettingsScreen(
+                                        settings = settings,
+                                        contentPadding = navPadding,
+                                        onUpdateSettings = { transform ->
+                                            repository.updateSettings(transform)
+                                            activeKeepScreenOn = repository.settings.value.keepScreenOn
+                                        },
+                                        onRemoveCollection = { repository.removeCollection(it) },
+                                        onClearCache = { repository.clearThumbnailCache() },
+                                        onClearHistory = { repository.clearHistory() }
                                     )
                                 }
-                            },
-                            onShareDocument = { record ->
-                                sharePdf(Uri.parse(record.uri), record.displayName)
-                            },
-                            onRemoveDocument = { record ->
-                                repository.removeDocument(record.uri)
-                            },
-                            onOpenSettings = {
-                                currentScreen = Screen.Settings
                             }
-                        )
+                        }
                     }
 
                     is Screen.Reader -> {
@@ -133,37 +234,37 @@ class MainActivity : ComponentActivity() {
                             repository = repository,
                             orientationMode = orientationMode,
                             keepScreenOn = activeKeepScreenOn,
+                            volumeTurnSignal = volumeTurnSignal,
                             onKeepScreenOnChange = { enabled ->
                                 activeKeepScreenOn = enabled
                                 repository.updateSettings { it.copy(keepScreenOn = enabled) }
                             },
-                            onOrientationChange = { mode ->
-                                orientationMode = mode
-                            },
+                            onOrientationChange = { mode -> orientationMode = mode },
                             onShare = {
                                 sharePdf(screen.uri, record?.displayName ?: "document.pdf")
                             },
                             onBack = {
-                                currentScreen = Screen.Library
+                                currentScreen = Screen.Home
                             }
-                        )
-                    }
-
-                    is Screen.Settings -> {
-                        SettingsScreen(
-                            settings = settings,
-                            onUpdateSettings = { transform ->
-                                repository.updateSettings(transform)
-                                activeKeepScreenOn = repository.settings.value.keepScreenOn
-                            },
-                            onClearCache = { repository.clearThumbnailCache() },
-                            onClearHistory = { repository.clearHistory() },
-                            onBack = { currentScreen = Screen.Library }
                         )
                     }
                 }
             }
         }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (currentScreen is Screen.Reader && repository.settings.value.volumeKeyNavigation) {
+            if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+                volumeTurnSignal = if (volumeTurnSignal > 0) volumeTurnSignal + 1 else 1
+                return true
+            }
+            if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+                volumeTurnSignal = if (volumeTurnSignal < 0) volumeTurnSignal - 1 else -1
+                return true
+            }
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     override fun onNewIntent(intent: Intent) {
