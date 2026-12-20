@@ -133,6 +133,43 @@ class LibraryRepository(private val context: Context) {
         return record
     }
 
+    /**
+     * Merges PDFs discovered on device storage with existing library entries,
+     * preserving reading progress, bookmarks, favorites, collections, and annotations.
+     * Returns the count of newly added documents.
+     */
+    fun mergeScannedDocuments(scanned: List<ScannedPdf>): Int {
+        if (scanned.isEmpty()) return 0
+        val current = _documents.value.toMutableList()
+        val existingUris = current.mapTo(mutableSetOf()) { it.uri }
+        val existingContentKeys = current
+            .filter { !it.uri.startsWith("file://") }
+            .mapTo(mutableSetOf()) { "${it.displayName.lowercase()}|${it.sizeBytes}" }
+
+        var added = 0
+        for (item in scanned) {
+            val contentKey = "${item.displayName.lowercase()}|${item.sizeBytes}"
+            if (item.uriString in existingUris || contentKey in existingContentKeys) continue
+            current.add(
+                PdfDocumentRecord(
+                    uri = item.uriString,
+                    displayName = item.displayName,
+                    sizeBytes = item.sizeBytes,
+                    pageCount = 0,
+                    lastPageIndex = 0,
+                    lastOpenedAt = item.lastModifiedMs
+                )
+            )
+            existingUris.add(item.uriString)
+            added++
+        }
+
+        if (added > 0) {
+            saveDocuments(current)
+        }
+        return added
+    }
+
     fun updateProgress(uri: String, pageIndex: Int, pageCount: Int) {
         updateDocument(uri) { existing ->
             existing.copy(

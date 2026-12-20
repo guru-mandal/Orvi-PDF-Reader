@@ -67,7 +67,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
@@ -727,10 +726,11 @@ fun ReaderOptionsSheet(
             if (readingMode == ReadingMode.REFLOW) {
                 Spacer(Modifier.height(10.dp))
                 Text("Reflow Text Size: ${reflowFontSizeSp.toInt()}sp", style = MaterialTheme.typography.labelLarge)
-                Slider(
+                PremiumSlider(
                     value = reflowFontSizeSp,
                     onValueChange = onReflowFontSizeChange,
-                    valueRange = 13f..28f
+                    valueRange = 13f..28f,
+                    valueLabel = { "${it.toInt()}sp" }
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ReflowFontFamily.entries.forEach { fam ->
@@ -769,10 +769,11 @@ fun ReaderOptionsSheet(
                     TextButton(onClick = { onBrightnessChange(-1f) }) { Text("Auto") }
                 }
             }
-            Slider(
+            PremiumSlider(
                 value = if (brightness < 0f) 0.5f else brightness,
                 onValueChange = onBrightnessChange,
-                valueRange = 0.05f..1f
+                valueRange = 0.05f..1f,
+                valueLabel = { "${(it * 100).toInt()}%" }
             )
 
             Spacer(Modifier.height(8.dp))
@@ -811,10 +812,11 @@ fun ReaderOptionsSheet(
                 onCheckedChange = onAutoScrollToggle
             )
             if (autoScrollEnabled) {
-                Slider(
+                PremiumSlider(
                     value = autoScrollSpeed,
                     onValueChange = onAutoScrollSpeedChange,
                     valueRange = 0.5f..3.0f,
+                    valueLabel = { "${String.format("%.1f", it)}x" },
                     modifier = Modifier.padding(horizontal = 12.dp)
                 )
             }

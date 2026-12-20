@@ -1,12 +1,21 @@
 package app.orvi.pdfreader
 
+import android.Manifest
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.Toast
+import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
+import java.io.File
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -28,6 +37,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -35,6 +45,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import app.orvi.pdfreader.data.DevicePdfScanner
 import app.orvi.pdfreader.data.LibraryRepository
 import app.orvi.pdfreader.data.OrientationMode
 import app.orvi.pdfreader.data.SortOrder
@@ -65,6 +76,8 @@ class MainActivity : ComponentActivity() {
     private var orientationMode by mutableStateOf(OrientationMode.AUTO)
     private var activeKeepScreenOn by mutableStateOf(true)
     private var volumeTurnSignal by mutableIntStateOf(0)
+    private var hasStoragePermission by mutableStateOf(false)
+    private var isScanningStorage by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -73,6 +86,11 @@ class MainActivity : ComponentActivity() {
 
         repository = LibraryRepository(applicationContext)
         activeKeepScreenOn = repository.settings.value.keepScreenOn
+        hasStoragePermission = DevicePdfScanner.hasStoragePermission(applicationContext)
+
+        if (hasStoragePermission) {
+            triggerStorageScan(showToast = false)
+        }
 
         handleIncomingIntent(intent)
 
@@ -80,6 +98,49 @@ class MainActivity : ComponentActivity() {
             val documents by repository.documents.collectAsState()
             val settings by repository.settings.collectAsState()
             val stats = remember(documents) { repository.computeStats() }
+            val lifecycleOwner = LocalLifecycleOwner.current
+
+            val legacyPermissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                hasStoragePermission = granted || DevicePdfScanner.hasStoragePermission(applicationContext)
+                if (hasStoragePermission) {
+                    triggerStorageScan(showToast = true)
+                }
+            }
+
+            // Re-check storage permission when user returns from system settings
+            DisposableEffect(lifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        val granted = DevicePdfScanner.hasStoragePermission(applicationContext)
+                        if (granted && !hasStoragePermission) {
+                            hasStoragePermission = true
+                            triggerStorageScan(showToast = true)
+                        } else {
+                            hasStoragePermission = granted
+                        }
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+
+            val requestStoragePermission: () -> Unit = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    runCatching {
+                        startActivity(DevicePdfScanner.buildManageAllFilesIntent(this@MainActivity))
+                    }.onFailure {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Please enable All files access in App Settings.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                } else {
+                    legacyPermissionLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
+                }
+            }
 
             LaunchedEffect(currentScreen, activeKeepScreenOn) {
                 if (currentScreen is Screen.Reader && activeKeepScreenOn) {
@@ -162,7 +223,11 @@ class MainActivity : ComponentActivity() {
                                         sortOrder = settings.sortOrder,
                                         stats = stats,
                                         repository = repository,
+                                        hasStoragePermission = hasStoragePermission,
+                                        isScanning = isScanningStorage,
                                         contentPadding = navPadding,
+                                        onRequestStoragePermission = requestStoragePermission,
+                                        onRescanStorage = { triggerStorageScan(showToast = true) },
                                         onOpenPicker = { openPdfLauncher.launch(arrayOf("application/pdf")) },
                                         onOpenDocument = { record -> currentScreen = Screen.Reader(Uri.parse(record.uri)) },
                                         onCycleSortOrder = {
@@ -291,11 +356,45 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun triggerStorageScan(showToast: Boolean) {
+        if (isScanningStorage) return
+        if (!DevicePdfScanner.hasStoragePermission(applicationContext)) return
+        isScanningStorage = true
+        lifecycleScope.launch {
+            runCatching {
+                val found = DevicePdfScanner.scanAllPdfs(applicationContext)
+                val added = repository.mergeScannedDocuments(found)
+                if (showToast) {
+                    val msg = if (added > 0) {
+                        "Found $added new PDF${if (added == 1) "" else "s"} (${found.size} total)"
+                    } else {
+                        "Library up to date (${found.size} PDF${if (found.size == 1) "" else "s"} found)"
+                    }
+                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                }
+            }.onFailure {
+                if (showToast) {
+                    Toast.makeText(this@MainActivity, "Could not scan storage.", Toast.LENGTH_SHORT).show()
+                }
+            }
+            isScanningStorage = false
+        }
+    }
+
     private fun sharePdf(uri: Uri, title: String) {
         runCatching {
+            val shareUri = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                FileProvider.getUriForFile(
+                    this,
+                    "${packageName}.fileprovider",
+                    File(uri.path!!)
+                )
+            } else {
+                uri
+            }
             val shareIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "application/pdf"
-                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_STREAM, shareUri)
                 putExtra(Intent.EXTRA_SUBJECT, title)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }

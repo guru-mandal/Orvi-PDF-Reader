@@ -67,7 +67,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -127,6 +126,7 @@ import app.orvi.pdfreader.ui.components.AnnotationOverlay
 import app.orvi.pdfreader.ui.components.BookmarkLabelDialog
 import app.orvi.pdfreader.ui.components.NavigationSheet
 import app.orvi.pdfreader.ui.components.PasswordUnlockDialog
+import app.orvi.pdfreader.ui.components.PremiumSlider
 import app.orvi.pdfreader.ui.components.ReaderOptionsSheet
 import app.orvi.pdfreader.ui.components.SearchSheet
 import app.orvi.pdfreader.ui.components.StickyNoteDialog
@@ -961,10 +961,11 @@ fun ReaderScreen(
                                         }
 
                                         if (doc.pageCount > 1) {
-                                            Slider(
+                                            PremiumSlider(
                                                 value = currentPage.toFloat(),
                                                 onValueChange = { goToPage(it.roundToInt()) },
                                                 valueRange = 0f..(doc.pageCount - 1).toFloat(),
+                                                valueLabel = { "Page ${it.roundToInt() + 1}" },
                                                 modifier = Modifier.weight(1f)
                                             )
                                         } else {

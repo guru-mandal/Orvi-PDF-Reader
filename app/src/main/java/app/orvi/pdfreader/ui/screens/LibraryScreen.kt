@@ -37,7 +37,9 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Print
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SdStorage
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.rounded.Add
@@ -46,6 +48,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -99,7 +102,11 @@ fun LibraryScreen(
     sortOrder: SortOrder,
     stats: ReadingStats,
     repository: LibraryRepository,
+    hasStoragePermission: Boolean = true,
+    isScanning: Boolean = false,
     contentPadding: PaddingValues = PaddingValues(0.dp),
+    onRequestStoragePermission: () -> Unit = {},
+    onRescanStorage: () -> Unit = {},
     onOpenPicker: () -> Unit,
     onOpenDocument: (PdfDocumentRecord) -> Unit,
     onCycleSortOrder: () -> Unit,
@@ -152,6 +159,18 @@ fun LibraryScreen(
                     }
                 },
                 actions = {
+                    if (!favoritesOnly && hasStoragePermission) {
+                        IconButton(onClick = onRescanStorage, enabled = !isScanning) {
+                            if (isScanning) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            } else {
+                                Icon(Icons.Outlined.Refresh, contentDescription = "Scan phone storage")
+                            }
+                        }
+                    }
                     if (documents.isNotEmpty()) {
                         IconButton(onClick = {
                             searchVisible = !searchVisible
@@ -208,6 +227,13 @@ fun LibraryScreen(
                 )
             }
 
+            if (!favoritesOnly && !hasStoragePermission && documents.isNotEmpty()) {
+                StoragePermissionBanner(
+                    onAllowClick = onRequestStoragePermission,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                )
+            }
+
             if (!favoritesOnly && documents.isNotEmpty()) {
                 Row(
                     modifier = Modifier
@@ -248,10 +274,14 @@ fun LibraryScreen(
                 documents.isEmpty() -> {
                     EmptyStateCard(
                         icon = Icons.Outlined.PictureAsPdf,
-                        title = "Your reading library is empty",
-                        subtitle = "Open any PDF from your device. Enjoy Text Reflow, Search, Annotations, Read Aloud (TTS), Night Mode, and offline PDF Tools.",
-                        ctaLabel = "Choose PDF File",
-                        onCta = onOpenPicker
+                        title = if (isScanning) "Scanning phone storage..." else "Your reading library is empty",
+                        subtitle = if (hasStoragePermission) {
+                            "No PDFs were found yet. Tap the refresh icon to rescan or open a PDF file manually."
+                        } else {
+                            "Allow storage access to automatically show all PDFs from your phone right here, or pick a file manually."
+                        },
+                        ctaLabel = if (hasStoragePermission) "Choose PDF File" else "Allow Storage Access",
+                        onCta = if (hasStoragePermission) onOpenPicker else onRequestStoragePermission
                     )
                 }
                 baseDocs.isEmpty() -> {
@@ -397,6 +427,49 @@ fun LibraryScreen(
                 TextButton(onClick = { showNewCollectionDialog = false }) { Text("Cancel") }
             }
         )
+    }
+}
+
+@Composable
+private fun StoragePermissionBanner(
+    onAllowClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.SdStorage,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.size(24.dp)
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Auto-show all phone PDFs",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+                Text(
+                    text = "Allow storage access to list all PDF files automatically.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.82f)
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            TextButton(onClick = onAllowClick) {
+                Text("Allow", fontWeight = FontWeight.SemiBold)
+            }
+        }
     }
 }
 

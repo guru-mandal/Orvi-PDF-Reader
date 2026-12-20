@@ -26,7 +26,6 @@ import androidx.compose.material3.InputChip
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -45,6 +44,7 @@ import app.orvi.pdfreader.data.ColorMode
 import app.orvi.pdfreader.data.ReadingMode
 import app.orvi.pdfreader.data.ReflowFontFamily
 import app.orvi.pdfreader.data.ThemeMode
+import app.orvi.pdfreader.ui.components.PremiumSlider
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -135,10 +135,11 @@ fun SettingsScreen(
             Spacer(Modifier.height(8.dp))
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                 Text("Reflow Font (${settings.reflowFontSizeSp.toInt()}sp)", style = MaterialTheme.typography.bodyLarge)
-                Slider(
+                PremiumSlider(
                     value = settings.reflowFontSizeSp,
                     onValueChange = { sz -> onUpdateSettings { it.copy(reflowFontSizeSp = sz) } },
-                    valueRange = 13f..28f
+                    valueRange = 13f..28f,
+                    valueLabel = { "${it.toInt()}sp" }
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ReflowFontFamily.entries.forEach { fam ->
